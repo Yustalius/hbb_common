@@ -477,6 +477,66 @@ impl Proxy {
         };
     }
 
+    // Establishes a tunnel to `target` through the proxy and returns the raw
+    // post-handshake stream (after HTTP CONNECT / SOCKS5 handshake), without the
+    // `Framed`/`BytesCodec` wrapping applied by `connect`, so callers that do
+    // their own framing (e.g. WebSocket) can layer directly on top of it.
+    pub async fn connect_stream<'t, T>(
+        &self,
+        target: T,
+        local_addr: Option<SocketAddr>,
+    ) -> ResultType<tokio::net::TcpStream>
+    where
+        T: IntoTargetAddr<'t>,
+    {
+        let proxy = self.proxy_addrs().await?;
+        let target_addr = target
+            .into_target_addr()
+            .map_err(|e| ProxyError::TargetParseError(e.to_string()))?;
+        let local = if let Some(addr) = local_addr {
+            addr
+        } else {
+            crate::config::Config::get_any_listen_addr(proxy.is_ipv4())
+        };
+        let stream = self.new_stream(local, proxy).await?;
+
+        match self.intercept {
+            ProxyScheme::Http { .. } => {
+                let stream =
+                    super::timeout(self.ms_timeout, self.http_connect(stream, &target_addr))
+                        .await??;
+                // No application bytes flow before the client sends the first
+                // request over the tunnel, so the `BufStream` read buffer is
+                // empty here and `into_inner` drops nothing.
+                Ok(stream.into_inner())
+            }
+            ProxyScheme::Socks5 { .. } => {
+                let stream = if let Some(auth) = self.intercept.maybe_auth() {
+                    super::timeout(
+                        self.ms_timeout,
+                        Socks5Stream::connect_with_password_and_socket(
+                            stream,
+                            target_addr,
+                            &auth.user_name,
+                            &auth.password,
+                        ),
+                    )
+                    .await??
+                } else {
+                    super::timeout(
+                        self.ms_timeout,
+                        Socks5Stream::connect_with_socket(stream, target_addr),
+                    )
+                    .await??
+                };
+                Ok(stream.into_inner())
+            }
+            ProxyScheme::Https { .. } => {
+                bail!("https proxy for websocket not supported yet")
+            }
+        }
+    }
+
     async fn https_connect_nativetls_wrap_danger<'a>(
         &self,
         url: &str,

@@ -22,8 +22,8 @@ use std::{
 use tokio::{net::TcpStream, time::timeout};
 use tokio_native_tls::native_tls::TlsConnector;
 use tokio_tungstenite::{
-    connect_async_tls_with_config, tungstenite::protocol::Message as WsMessage, Connector,
-    MaybeTlsStream, WebSocketStream,
+    client_async_tls_with_config, connect_async_tls_with_config,
+    tungstenite::protocol::Message as WsMessage, Connector, MaybeTlsStream, WebSocketStream,
 };
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::Role;
@@ -67,16 +67,20 @@ impl WsFramedStream {
 
     async fn connect(
         url: &str,
+        proxy_conf: Option<&Socks5Server>,
         ms_timeout: u64,
     ) -> ResultType<WebSocketStream<MaybeTlsStream<TcpStream>>> {
-        // to-do: websocket proxy.
-
+        let proxy = match proxy_conf {
+            Some(conf) => Some(crate::proxy::Proxy::from_conf(conf, Some(ms_timeout))?),
+            None => None,
+        };
         let tls_type = get_cached_tls_type(url);
         let is_tls_type_cached = tls_type.is_some();
         let tls_type = tls_type.unwrap_or(TlsType::Rustls);
         let danger_accept_invalid_cert = get_cached_tls_accept_invalid_cert(&url);
         Self::try_connect(
             url,
+            proxy.as_ref(),
             ms_timeout,
             tls_type,
             is_tls_type_cached,
@@ -89,6 +93,7 @@ impl WsFramedStream {
     #[async_recursion]
     async fn try_connect(
         url: &str,
+        proxy: Option<&'async_recursion crate::proxy::Proxy>,
         ms_timeout: u64,
         tls_type: TlsType,
         is_tls_type_cached: bool,
@@ -102,13 +107,31 @@ impl WsFramedStream {
             .map_err(|e| Error::new(ErrorKind::Other, e))?;
         let connector =
             Self::get_connector(&tls_type, danger_accept_invalid_cert.unwrap_or(false))?;
-        match timeout(
-            Duration::from_millis(ms_timeout),
-            connect_async_tls_with_config(request, ws_config, disable_nagle, connector),
-        )
-        .await?
-        {
-            Ok((ws_stream, _)) => {
+        let handshake_result = match proxy {
+            Some(proxy) => {
+                let parsed = url::Url::parse(url)?;
+                let host = parsed
+                    .host_str()
+                    .ok_or_else(|| Error::new(ErrorKind::Other, "WebSocket url has no host"))?
+                    .to_string();
+                let port = parsed.port_or_known_default().unwrap_or(443);
+                let tcp_stream = proxy.connect_stream((host.as_str(), port), None).await?;
+                timeout(
+                    Duration::from_millis(ms_timeout),
+                    client_async_tls_with_config(request, tcp_stream, ws_config, connector),
+                )
+                .await?
+                .map(|(ws_stream, _)| ws_stream)
+            }
+            None => timeout(
+                Duration::from_millis(ms_timeout),
+                connect_async_tls_with_config(request, ws_config, disable_nagle, connector),
+            )
+            .await?
+            .map(|(ws_stream, _)| ws_stream),
+        };
+        match handshake_result {
+            Ok(ws_stream) => {
                 upsert_tls_cache(url, tls_type, danger_accept_invalid_cert.unwrap_or(false));
                 Ok(ws_stream)
             }
@@ -121,6 +144,7 @@ impl WsFramedStream {
                         );
                     Self::try_connect(
                         url,
+                        proxy,
                         ms_timeout,
                         tls_type,
                         is_tls_type_cached,
@@ -137,6 +161,7 @@ impl WsFramedStream {
                     );
                     Self::try_connect(
                         url,
+                        proxy,
                         ms_timeout,
                         TlsType::NativeTls,
                         is_tls_type_cached,
@@ -153,6 +178,7 @@ impl WsFramedStream {
                         );
                     Self::try_connect(
                         url,
+                        proxy,
                         ms_timeout,
                         tls_type,
                         is_tls_type_cached,
@@ -185,10 +211,10 @@ impl WsFramedStream {
     pub async fn new<T: AsRef<str>>(
         url: T,
         _local_addr: Option<SocketAddr>,
-        _proxy_conf: Option<&Socks5Server>,
+        proxy_conf: Option<&Socks5Server>,
         ms_timeout: u64,
     ) -> ResultType<Self> {
-        let stream = Self::connect(url.as_ref(), ms_timeout).await?;
+        let stream = Self::connect(url.as_ref(), proxy_conf, ms_timeout).await?;
         let addr = match stream.get_ref() {
             MaybeTlsStream::Plain(tcp) => tcp.peer_addr()?,
             MaybeTlsStream::NativeTls(tls) => tls.get_ref().get_ref().get_ref().peer_addr()?,
