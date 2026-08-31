@@ -123,6 +123,20 @@ pub const RENDEZVOUS_PORT: i32 = 21116;
 pub const RELAY_PORT: i32 = 21117;
 pub const WS_RENDEZVOUS_PORT: i32 = 21118;
 pub const WS_RELAY_PORT: i32 = 21119;
+pub const HTTP_TUNNEL_RENDEZVOUS_SERVER: &str = "127.0.0.1:23456";
+pub const HTTP_TUNNEL_RELAY_SERVER: &str = "127.0.0.1:23457";
+
+#[inline]
+pub fn is_http_tunnel_enabled() -> bool {
+    cfg!(all(
+        feature = "http-tunnel",
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        )
+    ))
+}
 
 #[inline]
 pub fn is_service_ipc_postfix(postfix: &str) -> bool {
@@ -910,6 +924,9 @@ impl Config {
     }
 
     pub fn get_rendezvous_server() -> String {
+        if is_http_tunnel_enabled() {
+            return HTTP_TUNNEL_RENDEZVOUS_SERVER.to_owned();
+        }
         let mut rendezvous_server = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
         if rendezvous_server.is_empty() {
             rendezvous_server = Self::get_option("custom-rendezvous-server");
@@ -933,6 +950,9 @@ impl Config {
     }
 
     pub fn get_rendezvous_servers() -> Vec<String> {
+        if is_http_tunnel_enabled() {
+            return vec![HTTP_TUNNEL_RENDEZVOUS_SERVER.to_owned()];
+        }
         let s = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
         if !s.is_empty() {
             return vec![s];
@@ -2840,6 +2860,9 @@ pub fn option2bool(option: &str, value: &str) -> bool {
 }
 
 pub fn use_ws() -> bool {
+    if is_http_tunnel_enabled() {
+        return false;
+    }
     let option = keys::OPTION_ALLOW_WEBSOCKET;
     option2bool(option, &Config::get_option(option))
 }
@@ -4023,5 +4046,23 @@ mod tests {
         let non_service_root = Config::ipc_path_for_uid(ROOT_UID, "");
         let non_service_user = Config::ipc_path_for_uid(USER_UID, "");
         assert_ne!(non_service_root, non_service_user);
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "http-tunnel",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    ))]
+    fn test_http_tunnel_overrides_network_endpoints() {
+        assert!(is_http_tunnel_enabled());
+        assert_eq!(
+            Config::get_rendezvous_server(),
+            HTTP_TUNNEL_RENDEZVOUS_SERVER
+        );
+        assert_eq!(
+            Config::get_rendezvous_servers(),
+            vec![HTTP_TUNNEL_RENDEZVOUS_SERVER.to_owned()]
+        );
+        assert!(!use_ws());
     }
 }
