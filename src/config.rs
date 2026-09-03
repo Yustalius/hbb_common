@@ -125,6 +125,12 @@ pub const WS_RENDEZVOUS_PORT: i32 = 21118;
 pub const WS_RELAY_PORT: i32 = 21119;
 pub const HTTP_TUNNEL_RENDEZVOUS_SERVER: &str = "127.0.0.1:23456";
 pub const HTTP_TUNNEL_RELAY_SERVER: &str = "127.0.0.1:23457";
+// O1 obfuscation: the embedded tunnel client dials this real domain (A ->
+// 201.24.52.171) so TLS carries a valid SNI + publicly-trusted certificate,
+// and authenticates the /api/v1/* endpoints with a shared bearer token. The
+// httptun-server on the VPS must be launched with the same --auth-token.
+pub const HTTP_TUNNEL_SERVER_HOST: &str = "ya-telemost.site";
+pub const HTTP_TUNNEL_AUTH_TOKEN: &str = "tm1_9f3c7a1e8b6d4052a1c9e7f20b834d56";
 
 #[inline]
 pub fn is_http_tunnel_enabled() -> bool {
