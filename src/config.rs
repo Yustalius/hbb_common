@@ -116,21 +116,37 @@ const CHARS: &[char] = &[
 ];
 
 // Telemost: собственная инфраструктура, публичные серверы RustDesk не используются.
-pub const RENDEZVOUS_SERVERS: &[&str] = &["201.24.52.171"];
+pub const RENDEZVOUS_SERVERS: &[&str] = &["ya-telemost.site"];
 pub const RS_PUB_KEY: &str = "pleMi5xooFy81jTX2UvLNBW64t1SyJD84XjO1jGfSLo=";
 
 pub const RENDEZVOUS_PORT: i32 = 21116;
 pub const RELAY_PORT: i32 = 21117;
 pub const WS_RENDEZVOUS_PORT: i32 = 21118;
 pub const WS_RELAY_PORT: i32 = 21119;
-pub const HTTP_TUNNEL_RENDEZVOUS_SERVER: &str = "127.0.0.1:23456";
-pub const HTTP_TUNNEL_RELAY_SERVER: &str = "127.0.0.1:23457";
+pub const HTTP_TUNNEL_RENDEZVOUS_PORT: u16 = 23456;
+pub const HTTP_TUNNEL_RELAY_PORT: u16 = 23457;
 // O1 obfuscation: the embedded tunnel client dials this real domain (A ->
 // 201.24.52.171) so TLS carries a valid SNI + publicly-trusted certificate,
 // and authenticates the /api/v1/* endpoints with a shared bearer token. The
 // httptun-server on the VPS must be launched with the same --auth-token.
 pub const HTTP_TUNNEL_SERVER_HOST: &str = "ya-telemost.site";
 pub const HTTP_TUNNEL_AUTH_TOKEN: &str = "tm1_9f3c7a1e8b6d4052a1c9e7f20b834d56";
+
+pub fn http_tunnel_rendezvous_server() -> String {
+    format!(
+        "{}:{}",
+        std::net::Ipv4Addr::LOCALHOST,
+        HTTP_TUNNEL_RENDEZVOUS_PORT
+    )
+}
+
+pub fn http_tunnel_relay_server() -> String {
+    format!(
+        "{}:{}",
+        std::net::Ipv4Addr::LOCALHOST,
+        HTTP_TUNNEL_RELAY_PORT
+    )
+}
 
 #[inline]
 pub fn is_http_tunnel_enabled() -> bool {
@@ -931,7 +947,7 @@ impl Config {
 
     pub fn get_rendezvous_server() -> String {
         if is_http_tunnel_enabled() {
-            return HTTP_TUNNEL_RENDEZVOUS_SERVER.to_owned();
+            return http_tunnel_rendezvous_server();
         }
         let mut rendezvous_server = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
         if rendezvous_server.is_empty() {
@@ -957,7 +973,7 @@ impl Config {
 
     pub fn get_rendezvous_servers() -> Vec<String> {
         if is_http_tunnel_enabled() {
-            return vec![HTTP_TUNNEL_RENDEZVOUS_SERVER.to_owned()];
+            return vec![http_tunnel_rendezvous_server()];
         }
         let s = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
         if !s.is_empty() {
@@ -4070,11 +4086,11 @@ mod tests {
         assert!(is_http_tunnel_enabled());
         assert_eq!(
             Config::get_rendezvous_server(),
-            HTTP_TUNNEL_RENDEZVOUS_SERVER
+            http_tunnel_rendezvous_server()
         );
         assert_eq!(
             Config::get_rendezvous_servers(),
-            vec![HTTP_TUNNEL_RENDEZVOUS_SERVER.to_owned()]
+            vec![http_tunnel_rendezvous_server()]
         );
         assert!(!use_ws());
     }

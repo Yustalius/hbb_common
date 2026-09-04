@@ -730,8 +730,6 @@ pub const VER_TYPE_TELEMOST_CLIENT: &str = "telemost-client";
 pub const VER_TYPE_TELEMOST_SERVER: &str = "telemost-server";
 
 pub fn version_check_request(typ: String) -> (VersionCheckRequest, String) {
-    const URL: &str = "https://api.rustdesk.com/version/latest";
-
     use sysinfo::System;
     let system = System::new();
     let os = system.distribution_id();
@@ -747,7 +745,7 @@ pub fn version_check_request(typ: String) -> (VersionCheckRequest, String) {
             device_id,
             typ,
         },
-        URL.to_string(),
+        String::new(),
     )
 }
 
