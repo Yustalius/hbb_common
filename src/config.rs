@@ -54,7 +54,7 @@ const SERIAL: i32 = 3;
 
 #[cfg(target_os = "macos")]
 lazy_static::lazy_static! {
-    pub static ref ORG: RwLock<String> = RwLock::new("com.carriez".to_owned());
+    pub static ref ORG: RwLock<String> = RwLock::new("com.telemost".to_owned());
 }
 
 type Size = (i32, i32, i32, i32);
@@ -4052,6 +4052,13 @@ mod tests {
         let non_service_root = Config::ipc_path_for_uid(ROOT_UID, "");
         let non_service_user = Config::ipc_path_for_uid(USER_UID, "");
         assert_ne!(non_service_root, non_service_user);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn test_macos_paths_use_new_preferences_namespace_and_keep_ipc_name() {
+        assert!(Config::path("").ends_with("Library/Preferences/com.telemost.Telemost"));
+        assert_eq!(Config::ipc_path_for_uid(501, ""), "/tmp/Telemost-501/ipc");
     }
 
     #[test]
