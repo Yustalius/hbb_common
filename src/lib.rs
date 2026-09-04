@@ -76,6 +76,28 @@ pub use x11;
 
 pub type SessionID = uuid::Uuid;
 
+pub const DIAGNOSTIC_LOG_ARG: &str = "--diagnostic-log";
+
+#[inline]
+#[cfg(any(not(debug_assertions), test))]
+fn diagnostic_log_requested<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .any(|arg| arg.as_ref() == DIAGNOSTIC_LOG_ARG)
+}
+
+pub fn without_diagnostic_log_arg<I, S>(args: I) -> impl Iterator<Item = S>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter()
+        .filter(|arg| arg.as_ref() != DIAGNOSTIC_LOG_ARG)
+}
+
 #[inline]
 pub async fn sleep(sec: f32) {
     tokio::time::sleep(time::Duration::from_secs_f32(sec)).await;
@@ -424,6 +446,129 @@ pub fn is_domain_port_str(id: &str) -> bool {
     }
 }
 
+#[cfg(any(not(debug_assertions), test))]
+lazy_static::lazy_static! {
+    static ref LOG_URL_RE: regex::Regex = regex::Regex::new(
+        r#"(?i)\b(?:https?|wss?)://[^\s<>()\[\]{}"',;]+"#
+    ).unwrap_or_else(|err| panic!("invalid log URL sanitizer regex: {}", err));
+    static ref LOG_QUOTED_PATH_RE: regex::Regex = regex::Regex::new(
+        r#"["']/[^"'\r\n]+["']"#
+    ).unwrap_or_else(|err| panic!("invalid quoted log path sanitizer regex: {}", err));
+    static ref LOG_QUOTED_WINDOWS_PATH_RE: regex::Regex = regex::Regex::new(
+        r#"(?i)["'][A-Z]:[\\/][^"'\r\n]+["']"#
+    ).unwrap_or_else(|err| panic!("invalid quoted Windows log path sanitizer regex: {}", err));
+    static ref LOG_WINDOWS_PATH_RE: regex::Regex = regex::Regex::new(
+        r#"(?i)\b[A-Z]:[\\/][^\s"',;<>|]+"#
+    ).unwrap_or_else(|err| panic!("invalid Windows log path sanitizer regex: {}", err));
+    static ref LOG_UNIX_PATH_RE: regex::Regex = regex::Regex::new(
+        r#"(^|[\s=(:\[,'"])/(?:[^\s"',;)\]}>]+)"#
+    ).unwrap_or_else(|err| panic!("invalid Unix log path sanitizer regex: {}", err));
+    static ref LOG_AUTH_RE: regex::Regex = regex::Regex::new(
+        r#"(?i)\b(authorization|proxy-authorization|bearer|access[_-]?token|auth[_-]?token|token)\b["']?\s*(?::|=|\s)\s*(?:Some\(\s*)?["']?(?:bearer\s+)?[^"',;\s}\]]+["']?"#
+    ).unwrap_or_else(|err| panic!("invalid log auth sanitizer regex: {}", err));
+    static ref LOG_USER_RE: regex::Regex = regex::Regex::new(
+        r#"(?i)\b(user(?:name)?|login|account)\b["']?\s*(?::|=|\s)\s*(?:Some\(\s*)?["']?[^"',;\s}\]]+["']?"#
+    ).unwrap_or_else(|err| panic!("invalid log user sanitizer regex: {}", err));
+    static ref LOG_IDENTIFIER_RE: regex::Regex = regex::Regex::new(
+        r#"(?i)\b(peer[_-]?id|session(?:[_ -]?id)|device[_-]?id|client[_-]?id|connection[_-]?id|uid|uuid)\b["']?\s*(?::|=|\s)\s*(?:Some\(\s*)?["']?[^"',;\s}\]]+["']?"#
+    ).unwrap_or_else(|err| panic!("invalid log identifier sanitizer regex: {}", err));
+    static ref LOG_IP_CANDIDATE_RE: regex::Regex = regex::Regex::new(
+        r#"\[[0-9A-Fa-f:.%]+\](?::[0-9]{1,5})?|\b[0-9A-Fa-f:.%]{3,}\b"#
+    ).unwrap_or_else(|err| panic!("invalid log IP sanitizer regex: {}", err));
+    static ref LOG_UUID_RE: regex::Regex = regex::Regex::new(
+        r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+    ).unwrap_or_else(|err| panic!("invalid log UUID sanitizer regex: {}", err));
+    static ref LOG_LONG_IDENTIFIER_RE: regex::Regex = regex::Regex::new(
+        r"\b[A-Za-z0-9_+-]{32,}={0,2}\b"
+    ).unwrap_or_else(|err| panic!("invalid long log identifier sanitizer regex: {}", err));
+}
+
+#[cfg(any(not(debug_assertions), test))]
+fn is_ip_candidate(value: &str) -> bool {
+    if value.parse::<IpAddr>().is_ok() || value.parse::<SocketAddr>().is_ok() {
+        return true;
+    }
+
+    let value = value
+        .strip_prefix('[')
+        .and_then(|value| value.split_once(']').map(|(address, _)| address))
+        .unwrap_or(value);
+    value
+        .split_once('%')
+        .map(|(address, _)| address.parse::<std::net::Ipv6Addr>().is_ok())
+        .unwrap_or(false)
+}
+
+#[cfg(any(not(debug_assertions), test))]
+fn sanitize_log_message(message: &str) -> String {
+    let mut sanitized = message.replace(config::HTTP_TUNNEL_AUTH_TOKEN, "[REDACTED_TOKEN]");
+    sanitized = LOG_URL_RE
+        .replace_all(&sanitized, "[REDACTED_URL]")
+        .into_owned();
+    sanitized = LOG_QUOTED_PATH_RE
+        .replace_all(&sanitized, "\"[REDACTED_PATH]\"")
+        .into_owned();
+    sanitized = LOG_QUOTED_WINDOWS_PATH_RE
+        .replace_all(&sanitized, "\"[REDACTED_PATH]\"")
+        .into_owned();
+    sanitized = LOG_WINDOWS_PATH_RE
+        .replace_all(&sanitized, "[REDACTED_PATH]")
+        .into_owned();
+    sanitized = LOG_UNIX_PATH_RE
+        .replace_all(&sanitized, "$1[REDACTED_PATH]")
+        .into_owned();
+    sanitized = LOG_AUTH_RE
+        .replace_all(&sanitized, "$1=[REDACTED_TOKEN]")
+        .into_owned();
+    sanitized = LOG_USER_RE
+        .replace_all(&sanitized, "$1=[REDACTED_USER]")
+        .into_owned();
+    sanitized = LOG_IDENTIFIER_RE
+        .replace_all(&sanitized, "$1=[REDACTED_ID]")
+        .into_owned();
+    sanitized = LOG_IP_CANDIDATE_RE
+        .replace_all(&sanitized, |captures: &regex::Captures<'_>| {
+            let value = captures.get(0).map_or("", |matched| matched.as_str());
+            if is_ip_candidate(value) {
+                "[REDACTED_IP]".to_owned()
+            } else {
+                value.to_owned()
+            }
+        })
+        .into_owned();
+    sanitized = LOG_UUID_RE
+        .replace_all(&sanitized, "[REDACTED_ID]")
+        .into_owned();
+    LOG_LONG_IDENTIFIER_RE
+        .replace_all(&sanitized, "[REDACTED_ID]")
+        .into_owned()
+}
+
+#[cfg(not(debug_assertions))]
+fn release_file_format(
+    writer: &mut dyn std::io::Write,
+    now: &mut flexi_logger::DeferredNow,
+    record: &log::Record<'_>,
+) -> Result<(), std::io::Error> {
+    write!(
+        writer,
+        "[{}] {} [{}] {}",
+        now.format(flexi_logger::TS_DASHES_BLANK_COLONS_DOT_BLANK),
+        record.level(),
+        record.module_path().unwrap_or("<unnamed>"),
+        sanitize_log_message(&record.args().to_string())
+    )
+}
+
+#[cfg(any(not(debug_assertions), test))]
+fn release_log_filter(diagnostic: bool) -> &'static str {
+    if diagnostic {
+        "info,reqwest=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn"
+    } else {
+        "warn,reqwest=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn"
+    }
+}
+
 pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHandle> {
     static INIT: std::sync::Once = std::sync::Once::new();
     #[allow(unused_mut)]
@@ -447,7 +592,8 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                 path.push(_name);
             }
             use flexi_logger::*;
-            if let Ok(x) = Logger::try_with_env_or_str("debug,reqwest=warn,rustls=warn,webrtc-sctp=warn,webrtc=warn") {
+            let filter = release_log_filter(diagnostic_log_requested(std::env::args()));
+            if let Ok(x) = Logger::try_with_str(filter) {
                 logger_holder = x
                     .log_to_file(FileSpec::default().directory(path))
                     .write_mode(if _is_async {
@@ -455,11 +601,11 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
                     } else {
                         WriteMode::Direct
                     })
-                    .format(opt_format)
+                    .format(release_file_format)
                     .rotate(
-                        Criterion::Age(Age::Day),
+                        Criterion::AgeOrSize(Age::Day, 5 * 1024 * 1024),
                         Naming::Timestamps,
-                        Cleanup::KeepLogFiles(31),
+                        Cleanup::KeepLogFiles(7),
                     )
                     .start()
                     .ok();
@@ -467,6 +613,97 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
         }
     });
     logger_holder
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn detects_only_exact_diagnostic_log_flag() {
+        assert!(diagnostic_log_requested(["telemost", DIAGNOSTIC_LOG_ARG]));
+        assert!(diagnostic_log_requested([
+            "telemost",
+            "--server",
+            DIAGNOSTIC_LOG_ARG,
+        ]));
+        assert!(!diagnostic_log_requested(["telemost", "--server"]));
+        assert!(!diagnostic_log_requested([
+            "telemost",
+            "--diagnostic-logging",
+        ]));
+
+        let filtered: Vec<_> = without_diagnostic_log_arg([
+            "telemost",
+            DIAGNOSTIC_LOG_ARG,
+            "--server",
+            "peer-value",
+        ])
+        .collect();
+        assert_eq!(filtered, ["telemost", "--server", "peer-value"]);
+
+        assert!(release_log_filter(false).starts_with("warn,"));
+        assert!(release_log_filter(true).starts_with("info,"));
+        assert!(release_log_filter(true).contains("reqwest=warn"));
+        assert!(release_log_filter(true).contains("rustls=warn"));
+        assert!(release_log_filter(true).contains("webrtc=warn"));
+    }
+
+    #[test]
+    fn sanitizes_sensitive_log_values_without_removing_useful_numbers() {
+        let message = format!(
+            "retry 3 after 250 ms; with user alice; peer_id=Some(\"123456789\"); endpoint=10.20.30.40:21116; \
+             url=https://vpn.example.test/api/v1/connect?token=secret; authorization=Some(\"Bearer abc123\"); \
+             file=/Users/alice/Library/ApplicationSupport/Telemost/config.toml; \
+             windows=C:\\Users\\alice\\config.toml; uuid=550e8400-e29b-41d4-a716-446655440000; \
+             tunnel={}",
+            config::HTTP_TUNNEL_AUTH_TOKEN
+        );
+
+        let sanitized = sanitize_log_message(&message);
+
+        for secret in [
+            "alice",
+            "123456789",
+            "10.20.30.40",
+            "21116",
+            "vpn.example.test",
+            "/api/v1/connect",
+            "token=secret",
+            "abc123",
+            "/Users/",
+            r"C:\Users\",
+            "550e8400-e29b-41d4-a716-446655440000",
+            config::HTTP_TUNNEL_AUTH_TOKEN,
+        ] {
+            assert!(
+                !sanitized.contains(secret),
+                "leaked {}: {}",
+                secret,
+                sanitized
+            );
+        }
+        assert!(sanitized.contains("retry 3 after 250 ms"));
+        assert!(sanitized.contains("[REDACTED_IP]"));
+        assert!(sanitized.contains("[REDACTED_PATH]"));
+        assert!(sanitized.contains("[REDACTED_TOKEN]"));
+        assert!(sanitized.contains("[REDACTED_ID]"));
+    }
+
+    #[test]
+    fn sanitizes_ipv6_and_quoted_paths_with_spaces() {
+        let message = r#"connect [2001:db8::1]:443 via fe80::1 from \"/Users/alice/Application Support/Telemost/config.toml\"; GET /api/v1/private?token=abc; read \"C:\Users\Alice Smith\config.toml\""#;
+        let sanitized = sanitize_log_message(message);
+
+        assert!(!sanitized.contains("2001:db8"));
+        assert!(!sanitized.contains("fe80::1"));
+        assert!(!sanitized.contains("alice"));
+        assert!(!sanitized.contains("Application Support"));
+        assert!(!sanitized.contains("/api/v1"));
+        assert!(!sanitized.contains("token=abc"));
+        assert!(!sanitized.contains("Alice Smith"));
+        assert!(!sanitized.contains("443"));
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
