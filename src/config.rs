@@ -132,6 +132,13 @@ pub const HTTP_TUNNEL_RELAY_PORT: u16 = 23457;
 pub const HTTP_TUNNEL_SERVER_HOST: &str = "ya-telemost.site";
 pub const HTTP_TUNNEL_AUTH_TOKEN: &str = "tm1_9f3c7a1e8b6d4052a1c9e7f20b834d56";
 
+#[cfg(all(
+    feature = "http-tunnel",
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+static HTTP_TUNNEL_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub fn http_tunnel_rendezvous_server() -> String {
     format!(
         "{}:{}",
@@ -150,14 +157,32 @@ pub fn http_tunnel_relay_server() -> String {
 
 #[inline]
 pub fn is_http_tunnel_enabled() -> bool {
-    cfg!(all(
+    #[cfg(all(
         feature = "http-tunnel",
-        any(
-            target_os = "macos",
-            target_os = "linux",
-            target_os = "windows"
-        )
-    ))
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    ))]
+    {
+        return HTTP_TUNNEL_ENABLED.load(std::sync::atomic::Ordering::Acquire);
+    }
+    #[cfg(not(all(
+        feature = "http-tunnel",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    )))]
+    false
+}
+
+#[inline]
+pub fn set_http_tunnel_enabled(enabled: bool) {
+    #[cfg(all(
+        feature = "http-tunnel",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    ))]
+    HTTP_TUNNEL_ENABLED.store(enabled, std::sync::atomic::Ordering::Release);
+    #[cfg(not(all(
+        feature = "http-tunnel",
+        any(target_os = "macos", target_os = "linux", target_os = "windows")
+    )))]
+    let _ = enabled;
 }
 
 #[inline]
@@ -4083,6 +4108,18 @@ mod tests {
         any(target_os = "macos", target_os = "linux", target_os = "windows")
     ))]
     fn test_http_tunnel_overrides_network_endpoints() {
+        struct RestoreTunnel(bool);
+
+        impl Drop for RestoreTunnel {
+            fn drop(&mut self) {
+                set_http_tunnel_enabled(self.0);
+            }
+        }
+
+        let _restore = RestoreTunnel(is_http_tunnel_enabled());
+        set_http_tunnel_enabled(false);
+        assert!(!is_http_tunnel_enabled());
+        set_http_tunnel_enabled(true);
         assert!(is_http_tunnel_enabled());
         assert_eq!(
             Config::get_rendezvous_server(),
