@@ -83,6 +83,8 @@ lazy_static::lazy_static! {
     pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
 }
 
+pub const HARD_SETTING_FORCE_PRESET_PASSWORD: &str = "internal-force-preset-password";
+
 #[cfg(target_os = "android")]
 lazy_static::lazy_static! {
     pub static ref ANDROID_RUSTLS_PLATFORM_VERIFIER_INITIALIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1322,6 +1324,28 @@ impl Config {
         option2bool(k, &Self::get_option(k))
     }
 
+    pub fn apply_baked_unattended_access(storage: &str, salt: &str) {
+        OVERWRITE_SETTINGS.write().unwrap().extend([
+            (keys::OPTION_APPROVE_MODE.to_owned(), "password".to_owned()),
+            (
+                keys::OPTION_VERIFICATION_METHOD.to_owned(),
+                "use-permanent-password".to_owned(),
+            ),
+        ]);
+        BUILTIN_SETTINGS.write().unwrap().insert(
+            keys::OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD.to_owned(),
+            "Y".to_owned(),
+        );
+        HARD_SETTINGS.write().unwrap().extend([
+            ("password".to_owned(), storage.to_owned()),
+            ("salt".to_owned(), salt.to_owned()),
+            (
+                HARD_SETTING_FORCE_PRESET_PASSWORD.to_owned(),
+                "Y".to_owned(),
+            ),
+        ]);
+    }
+
     pub fn set_option(k: String, v: String) {
         if !is_option_can_save(&OVERWRITE_SETTINGS, &k, &DEFAULT_SETTINGS, &v) {
             let mut config = CONFIG2.write().unwrap();
@@ -1458,6 +1482,9 @@ impl Config {
     }
 
     pub fn has_permanent_password() -> bool {
+        if Self::is_forced_preset_password() {
+            return Self::has_usable_preset_password();
+        }
         let (local_storage, local_salt) = Self::get_local_permanent_password_storage_and_salt();
         if !local_storage.is_empty() {
             return local_permanent_password_storage_is_usable_for_auth(
@@ -1474,8 +1501,20 @@ impl Config {
     }
 
     pub fn is_using_preset_password() -> bool {
+        if Self::is_forced_preset_password() {
+            return Self::has_usable_preset_password();
+        }
         let (local_storage, _) = Self::get_local_permanent_password_storage_and_salt();
         local_storage.is_empty() && Self::has_usable_preset_password()
+    }
+
+    pub fn is_forced_preset_password() -> bool {
+        HARD_SETTINGS
+            .read()
+            .unwrap()
+            .get(HARD_SETTING_FORCE_PRESET_PASSWORD)
+            .map(|value| value == "Y")
+            .unwrap_or(false)
     }
 
     pub fn get_preset_password_storage_and_salt() -> (String, String) {
@@ -1486,6 +1525,13 @@ impl Config {
     }
 
     pub fn get_effective_permanent_password_salt() -> String {
+        if Self::is_forced_preset_password() {
+            let (preset_storage, preset_salt) = Self::get_preset_password_storage_and_salt();
+            if preset_permanent_password_storage_is_usable_for_auth(&preset_storage, &preset_salt) {
+                return preset_salt;
+            }
+            return String::new();
+        }
         let (local_storage, local_salt) = Self::get_local_permanent_password_storage_and_salt();
         if !local_storage.is_empty() {
             if local_permanent_password_storage_is_usable_for_auth(&local_storage, &local_salt) {
@@ -1504,6 +1550,9 @@ impl Config {
     }
 
     pub fn has_local_permanent_password() -> bool {
+        if Self::is_forced_preset_password() {
+            return false;
+        }
         let (local_storage, local_salt) = Self::get_local_permanent_password_storage_and_salt();
         local_permanent_password_storage_is_usable_for_auth(&local_storage, &local_salt)
     }
@@ -3361,7 +3410,10 @@ mod tests {
 
     struct ConfigStateTestGuard {
         original_config: Config,
+        original_config2: Config2,
         original_hard_settings: HashMap<String, String>,
+        original_overwrite_settings: HashMap<String, String>,
+        original_builtin_settings: HashMap<String, String>,
     }
 
     struct ConfigFileRestoreGuard {
@@ -3372,12 +3424,18 @@ mod tests {
     impl ConfigStateTestGuard {
         fn new(config: Config, hard_settings: HashMap<String, String>) -> Self {
             let original_config = Config::get();
+            let original_config2 = CONFIG2.read().unwrap().clone();
             let original_hard_settings = HARD_SETTINGS.read().unwrap().clone();
+            let original_overwrite_settings = OVERWRITE_SETTINGS.read().unwrap().clone();
+            let original_builtin_settings = BUILTIN_SETTINGS.read().unwrap().clone();
             *CONFIG.write().unwrap() = config;
             *HARD_SETTINGS.write().unwrap() = hard_settings;
             Self {
                 original_config,
+                original_config2,
                 original_hard_settings,
+                original_overwrite_settings,
+                original_builtin_settings,
             }
         }
     }
@@ -3385,7 +3443,10 @@ mod tests {
     impl Drop for ConfigStateTestGuard {
         fn drop(&mut self) {
             *CONFIG.write().unwrap() = self.original_config.clone();
+            *CONFIG2.write().unwrap() = self.original_config2.clone();
             *HARD_SETTINGS.write().unwrap() = self.original_hard_settings.clone();
+            *OVERWRITE_SETTINGS.write().unwrap() = self.original_overwrite_settings.clone();
+            *BUILTIN_SETTINGS.write().unwrap() = self.original_builtin_settings.clone();
         }
     }
 
@@ -3447,6 +3508,61 @@ mod tests {
             assert!(Config::has_usable_preset_password());
             assert!(Config::is_using_preset_password());
             assert_eq!(Config::get_effective_permanent_password_salt(), salt);
+        });
+    }
+
+    #[test]
+    fn test_baked_unattended_access_forces_preset_password_over_local_password() {
+        let _file_guard = ConfigFileRestoreGuard::new(Config::file_("2"));
+        let preset_password = "baked-password";
+        let preset_salt = "preset-salt";
+        let preset_h1 = compute_permanent_password_h1(preset_password, preset_salt);
+        let preset_storage =
+            "00".to_owned() + &base64::encode(preset_h1, base64::Variant::Original);
+        let mut config = Config::default();
+        config.password = "old-local-password".to_owned();
+        config.salt = "local-salt".to_owned();
+
+        with_config_and_hard_settings(config, HashMap::new(), || {
+            Config::apply_baked_unattended_access(&preset_storage, preset_salt);
+
+            assert!(Config::is_forced_preset_password());
+            assert!(Config::has_permanent_password());
+            assert!(Config::is_using_preset_password());
+            assert!(!Config::has_local_permanent_password());
+            assert_eq!(Config::get_effective_permanent_password_salt(), preset_salt);
+            assert_eq!(
+                Config::get_local_permanent_password_storage_and_salt(),
+                ("old-local-password".to_owned(), "local-salt".to_owned())
+            );
+            assert!(preset_permanent_password_storage_matches_plain(
+                &preset_storage,
+                preset_salt,
+                preset_password
+            ));
+            assert!(!preset_permanent_password_storage_matches_plain(
+                &preset_storage,
+                preset_salt,
+                "old-local-password"
+            ));
+            assert!(!preset_permanent_password_storage_matches_plain(
+                &preset_storage,
+                preset_salt,
+                ""
+            ));
+
+            Config::set_option(keys::OPTION_APPROVE_MODE.to_owned(), "click".to_owned());
+            Config::set_option(
+                keys::OPTION_VERIFICATION_METHOD.to_owned(),
+                "use-temporary-password".to_owned(),
+            );
+            assert_eq!(Config::get_option(keys::OPTION_APPROVE_MODE), "password");
+            assert_eq!(
+                Config::get_option(keys::OPTION_VERIFICATION_METHOD),
+                "use-permanent-password"
+            );
+            assert!(Config::is_disable_change_permanent_password());
+            assert!(!Config::set_permanent_password("replacement-password"));
         });
     }
 
